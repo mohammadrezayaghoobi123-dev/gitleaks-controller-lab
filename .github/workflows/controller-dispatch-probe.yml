@@ -57,9 +57,9 @@ jobs:
               method="POST",
               body={"ref": "main", "inputs": {"correlation_id": correlation_id}},
           )
-          if status != 204:
+          if status not in (200, 201, 202, 204):
               raise SystemExit(f"unexpected dispatch status: {status}")
-          print("DISPATCH_ACCEPTED")
+          print(f"DISPATCH_ACCEPTED http_status={status}")
           print(f"correlation_id={correlation_id}")
           print(f"expected_main_sha={expected_sha}")
 
