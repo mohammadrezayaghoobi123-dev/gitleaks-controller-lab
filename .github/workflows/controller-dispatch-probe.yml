@@ -1,0 +1,96 @@
+name: B2 Controller GITHUB_TOKEN Dispatch Probe
+run-name: B2 dispatch parent run ${{ github.run_id }}
+
+on:
+  workflow_dispatch:
+
+permissions:
+  actions: write
+
+jobs:
+  dispatch_and_verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Dispatch child workflow with this run's GITHUB_TOKEN and verify exactly one child
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import time
+          import urllib.error
+          import urllib.parse
+          import urllib.request
+          import uuid
+
+          repository = os.environ["GITHUB_REPOSITORY"]
+          token = os.environ["GH_TOKEN"]
+          if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
+              raise SystemExit("invalid repository context")
+          correlation_id = uuid.uuid4().hex
+          api = f"https://api.github.com/repos/{repository}"
+          headers = {
+              "Accept": "application/vnd.github+json",
+              "Authorization": f"Bearer {token}",
+              "X-GitHub-Api-Version": "2026-03-10",
+              "Content-Type": "application/json",
+          }
+
+          def request_json(url, method="GET", body=None):
+              data = None if body is None else json.dumps(body).encode("utf-8")
+              req = urllib.request.Request(url, data=data, headers=headers, method=method)
+              with urllib.request.urlopen(req, timeout=15) as response:
+                  raw = response.read()
+                  if not raw:
+                      return response.status, None
+                  return response.status, json.loads(raw.decode("utf-8"))
+
+          branch_status, branch = request_json(api + "/branches/main")
+          expected_sha = branch["commit"]["sha"]
+          dispatch_url = api + "/actions/workflows/controller-child-probe.yml/dispatches"
+          status, _ = request_json(
+              dispatch_url,
+              method="POST",
+              body={"ref": "main", "inputs": {"correlation_id": correlation_id}},
+          )
+          if status != 204:
+              raise SystemExit(f"unexpected dispatch status: {status}")
+          print("DISPATCH_ACCEPTED")
+          print(f"correlation_id={correlation_id}")
+          print(f"expected_main_sha={expected_sha}")
+
+          runs_url = (
+              api
+              + "/actions/workflows/controller-child-probe.yml/runs?"
+              + urllib.parse.urlencode({"event": "workflow_dispatch", "per_page": 100})
+          )
+          matches = []
+          for attempt in range(1, 31):
+              _, payload = request_json(runs_url)
+              runs = payload.get("workflow_runs", [])
+              matches = [
+                  run for run in runs
+                  if run.get("display_title") == f"B2 child probe {correlation_id}"
+                  and run.get("event") == "workflow_dispatch"
+              ]
+              if len(matches) > 1:
+                  raise SystemExit(f"duplicate child runs detected: {len(matches)}")
+              if len(matches) == 1:
+                  run = matches[0]
+                  if run.get("head_branch") != "main" or run.get("head_sha") != expected_sha:
+                      raise SystemExit("child run did not execute against the expected default-branch SHA")
+                  if run.get("status") == "completed":
+                      if run.get("conclusion") != "success":
+                          raise SystemExit(f"child run failed: {run.get('conclusion')}")
+                      print("CHILD_RUN_VERIFIED")
+                      print(f"child_run_id={run['id']}")
+                      print(f"child_run_attempt={run.get('run_attempt')}")
+                      print(f"child_head_sha={run['head_sha']}")
+                      raise SystemExit(0)
+              time.sleep(2)
+          raise SystemExit(f"child dispatch was not verified; matching_runs={len(matches)}")
+          PY
