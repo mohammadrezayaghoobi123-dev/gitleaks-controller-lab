@@ -1,0 +1,31 @@
+name: B2 Controller Child Dispatch Probe
+run-name: B2 child probe ${{ inputs.correlation_id }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      correlation_id:
+        description: Unique non-secret probe correlation identifier
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  child_probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Validate correlation identifier
+        env:
+          CORRELATION_ID: ${{ inputs.correlation_id }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+          value = os.environ.get("CORRELATION_ID", "")
+          if not re.fullmatch(r"[0-9a-f]{32}", value):
+              raise SystemExit("invalid correlation_id")
+          print("CHILD_PROBE_ACCEPTED")
+          print(f"correlation_id={value}")
+          PY
